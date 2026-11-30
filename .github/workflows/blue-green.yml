@@ -1,0 +1,98 @@
+name: Lab 12 - Blue Green Deployment
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blue-green:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Python packages and run 3 tests
+        run: |
+          python3 -m pip install -r requirements.txt
+          python3 -m unittest discover -s tests -v
+      - name: Create test Kubernetes cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: blue-green-lab12
+      - name: Build and load blue v1 and green v2 images
+        run: |
+          docker build --build-arg APP_VERSION=v1 -t lab12:v1 .
+          docker build --build-arg APP_VERSION=v2 -t lab12:v2 .
+          kind load docker-image lab12:v1 lab12:v2 --name blue-green-lab12
+      - name: Deploy blue and green environments
+        run: |
+          mkdir -p reports
+          kubectl apply -f k8s/blue.yaml
+          kubectl apply -f k8s/green.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl rollout status deployment/lab12-blue --timeout=180s
+          kubectl rollout status deployment/lab12-green --timeout=180s
+          kubectl get deployments,pods,services -o wide
+          echo "Initial active color: $(kubectl get svc lab12 -o jsonpath='{.spec.selector.color}')"
+      - name: Smoke test blue and inactive green
+        run: |
+          bash scripts/check.sh lab12 v1 18080
+          bash scripts/check.sh lab12-green v2 18082
+          echo 'BEFORE SWITCH: active blue=v1, inactive green=v2'
+      - name: Switch active service from blue to green
+        run: |
+          bash scripts/switch.sh green v2
+          echo "ACTIVE COLOR: $(kubectl get svc lab12 -o jsonpath='{.spec.selector.color}')"
+          kubectl get endpoints lab12
+          kubectl get deployments
+      - name: Check availability after switching
+        shell: bash
+        run: |
+          : > reports/http-monitor.log
+          for i in $(seq 1 15); do
+            if bash scripts/check.sh lab12 v2 18080 >> reports/http-monitor.log 2>&1; then
+              echo "REQUEST $i: OK" | tee -a reports/http-monitor.log
+            else
+              echo "REQUEST $i: FAIL" | tee -a reports/http-monitor.log
+              exit 1
+            fi
+          done
+          echo 'HTTP CHECK: 15 successful checks, 0 failed checks'
+      - name: Demonstrate rollback after failed smoke check
+        shell: bash
+        run: |
+          if bash scripts/switch.sh blue v3; then
+            echo 'Expected version mismatch did not occur'
+            exit 1
+          else
+            echo 'EXPECTED FAILURE: blue v1 does not match required v3'
+          fi
+          echo "ACTIVE AFTER ROLLBACK: $(kubectl get svc lab12 -o jsonpath='{.spec.selector.color}')"
+          test "$(kubectl get svc lab12 -o jsonpath='{.spec.selector.color}')" = "green"
+          bash scripts/check.sh lab12 v2 18080
+          echo 'ROLLBACK PASS: active green version=v2'
+      - name: Demonstrate manual switch back to blue
+        run: |
+          bash scripts/switch.sh blue v1
+          echo 'MANUAL ROLLBACK PASS: blue version=v1'
+          bash scripts/switch.sh green v2
+          echo 'FINAL ACTIVE ENVIRONMENT: green version=v2'
+      - name: Save deployment logs and service state
+        if: always()
+        run: |
+          mkdir -p reports
+          kubectl get deployments,pods,services,endpoints -o wide > reports/kubernetes-state.txt 2>&1 || true
+          kubectl describe service lab12 > reports/service-description.txt 2>&1 || true
+          kubectl get events --sort-by=.metadata.creationTimestamp > reports/events.txt 2>&1 || true
+          kubectl get svc lab12 -o jsonpath='{.spec.selector.color}' > reports/active-color.txt 2>/dev/null || true
+      - name: Upload deployment report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blue-green-report
+          path: reports/
+          retention-days: 7
+          if-no-files-found: warn
