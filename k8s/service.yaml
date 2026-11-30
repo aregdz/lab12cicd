@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: lab12
+spec:
+  selector:
+    app: lab12
+    color: blue
+  ports:
+    - port: 80
+      targetPort: 8000
+  type: ClusterIP
