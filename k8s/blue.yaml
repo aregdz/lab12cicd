@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lab12-blue
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: lab12
+      color: blue
+  template:
+    metadata:
+      labels:
+        app: lab12
+        color: blue
+    spec:
+      containers:
+        - name: web
+          image: lab12:v1
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 1
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lab12-blue
+spec:
+  selector:
+    app: lab12
+    color: blue
+  ports:
+    - port: 80
+      targetPort: 8000
